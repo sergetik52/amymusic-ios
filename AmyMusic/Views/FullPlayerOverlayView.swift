@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import UIKit
 
 // MARK: - Active Audio & Bluetooth Route Tracker
 @Observable
@@ -649,8 +650,61 @@ public struct SyncedLyricsStageView: View {
 
     public var body: some View {
         let lines = player.currentLyrics.lines
-        let offsetMs = player.currentTrackLyricsOffsetMs()
         let isGenius = player.settings.preferredLyricsSource == .genius || player.currentLyrics.source.localizedCaseInsensitiveContains("Genius")
+
+        ZStack {
+            if player.isLyricsLoading {
+                loadingView
+            } else if lines.isEmpty {
+                emptyLyricsView
+            } else {
+                lyricsScrollView(lines: lines, isGenius: isGenius)
+            }
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: player.settings.lyricsFontSize)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: player.settings.lyricsTextStyle)
+    }
+
+    @ViewBuilder
+    private var loadingView: some View {
+        ProgressView("Поиск текста (LRCLib / Genius)...")
+            .tint(.white)
+            .foregroundStyle(.white.opacity(0.65))
+    }
+
+    @ViewBuilder
+    private var emptyLyricsView: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "quote.bubble")
+                .font(.system(size: 38))
+                .foregroundStyle(.white.opacity(0.35))
+            Text("Текст для этого трека не найден")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white.opacity(0.6))
+            Button("Попробовать другой источник") {
+                onOpenLyricsSettings()
+            }
+            .font(.system(size: 13, weight: .bold))
+            .foregroundStyle(.white)
+        }
+    }
+
+    @ViewBuilder
+    private var introDotsView: some View {
+        HStack(spacing: 8) {
+            ForEach(0..<3, id: \.self) { _ in
+                Circle()
+                    .fill(.white)
+                    .frame(width: 10, height: 10)
+                    .opacity(0.85)
+            }
+        }
+        .padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private func lyricsScrollView(lines: [LyricLine], isGenius: Bool) -> some View {
+        let offsetMs = player.currentTrackLyricsOffsetMs()
         let activeIdx = isGenius ? nil : LyricsService.activeLyricIndex(
             in: lines,
             currentTime: player.currentTime,
@@ -659,149 +713,190 @@ public struct SyncedLyricsStageView: View {
         let firstLineTime = lines.first?.time ?? 0
         let showIntroDots = !isGenius && player.currentLyrics.status == .synced && firstLineTime > 2.0 && player.currentTime < firstLineTime
 
-        ZStack {
-            if player.isLyricsLoading {
-                ProgressView("Поиск текста (LRCLib / Genius)...")
-                    .tint(.white)
-                    .foregroundStyle(.white.opacity(0.65))
-            } else if lines.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "quote.bubble")
-                        .font(.system(size: 38))
-                        .foregroundStyle(.white.opacity(0.35))
-                    Text("Текст для этого трека не найден")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.6))
-                    Button("Попробовать другой источник") {
-                        onOpenLyricsSettings()
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: isGenius) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if showIntroDots {
+                        introDotsView
                     }
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
+
+                    ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
+                        lyricRow(line: line, index: index, activeIdx: activeIdx, isGenius: isGenius, lines: lines)
+                    }
+
+                    Spacer(minLength: 120)
                 }
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: isGenius) {
-                        VStack(alignment: .leading, spacing: 14) {
-
-                            // 3-Dot Bouncing Intro before first lyric (Port of karaoke-dot-jump)
-                            if showIntroDots {
-                                HStack(spacing: 8) {
-                                    ForEach(0..<3, id: \.self) { i in
-                                        Circle()
-                                            .fill(.white)
-                                            .frame(width: 10, height: 10)
-                                            .opacity(0.85)
-                                    }
-                                }
-                                .padding(.vertical, 8)
-                            }
-
-                            ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
-                                let isActive = !isGenius && (activeIdx == index)
-                                let distance = abs((activeIdx ?? 0) - index)
-                                let annId = line.annotationId
-                                let hasAnnotation = (annId != nil && player.currentLyrics.annotations[annId!] != nil)
-                                let isExpanded = (expandedAnnotationId == annId && hasAnnotation)
-
-                                VStack(alignment: .leading, spacing: 6) {
-                                    // Небольшой разрыв между куплетами заместо заголовков [Припев], [Куплет]
-                                    if line.hasVerseGap {
-                                        Spacer().frame(height: 18)
-                                    }
-
-                                    if isGenius {
-                                        // Цельный текст Genius для свободного чтения и листания
-                                        Button {
-                                            if hasAnnotation {
-                                                withAnimation(.spring(response: 0.40, dampingFraction: 0.82)) {
-                                                    expandedAnnotationId = (expandedAnnotationId == annId) ? nil : annId
-                                                }
-                                            }
-                                        } label: {
-                                            buildStyledLyricLine(
-                                                text: line.text,
-                                                baseFontSize: player.settings.lyricsFontSize.pointSize,
-                                                isGenius: true,
-                                                hasAnnotation: hasAnnotation
-                                            )
-                                            .lineSpacing(4)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                        }
-                                        .buttonStyle(.plain)
-                                    } else {
-                                        Button {
-                                            if hasAnnotation {
-                                                withAnimation(.spring(response: 0.40, dampingFraction: 0.82)) {
-                                                    expandedAnnotationId = (expandedAnnotationId == annId) ? nil : annId
-                                                }
-                                            }
-                                            player.seek(to: line.time)
-                                        } label: {
-                                            lyricLineContent(
-                                                line: line,
-                                                isActive: isActive,
-                                                distance: distance,
-                                                hasAnnotation: hasAnnotation
-                                            )
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-
-                                    // Раскрывающаяся аннотация Genius: серая полупрозрачная полоска слева и очищенный текст
-                                    if isExpanded, let annId, let rawAnn = player.currentLyrics.annotations[annId] {
-                                        let cleanAnn = LyricsService.cleanAnnotationText(rawAnn)
-                                        if !cleanAnn.isEmpty {
-                                            HStack(alignment: .top, spacing: 10) {
-                                                RoundedRectangle(cornerRadius: 1.5)
-                                                    .fill(Color.white.opacity(0.35))
-                                                    .frame(width: 3)
-
-                                                Text(cleanAnn)
-                                                    .font(.system(size: max(13, player.settings.lyricsFontSize.pointSize * 0.72), weight: .regular, design: .rounded))
-                                                    .foregroundStyle(.white.opacity(0.85))
-                                                    .lineSpacing(4)
-                                                    .fixedSize(horizontal: false, vertical: true)
-                                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                            }
-                                            .padding(.vertical, 6)
-                                            .padding(.leading, 4)
-                                            .padding(.trailing, 8)
-                                            .transition(
-                                                .asymmetric(
-                                                    insertion: .opacity.combined(with: .offset(y: -8)).combined(with: .scale(scale: 0.96, anchor: .top)),
-                                                    removal: .opacity.combined(with: .offset(y: -8)).combined(with: .scale(scale: 0.96, anchor: .top))
-                                                )
-                                            )
-                                        }
-                                    }
-                                }
-                                .id(line.id)
-                            }
-
-                            Spacer(minLength: 120)
-                        }
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 16)
-                    }
-                    .onChange(of: activeIdx) { _, newIdx in
-                        // В режиме Genius не скроллим автоматически, чтобы пользователь мог свободно листать
-                        guard !isGenius else { return }
-                        if let newIdx, newIdx < lines.count {
-                            withAnimation(.spring(response: 0.72, dampingFraction: 0.88, blendDuration: 0.25)) {
-                                proxy.scrollTo(lines[newIdx].id, anchor: UnitPoint(x: 0.5, y: 0.36))
-                            }
-                        }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+            }
+            .onChange(of: activeIdx) { _, newIdx in
+                guard !isGenius else { return }
+                if let newIdx, newIdx < lines.count {
+                    withAnimation(.spring(response: 0.72, dampingFraction: 0.88, blendDuration: 0.25)) {
+                        proxy.scrollTo(lines[newIdx].id, anchor: UnitPoint(x: 0.5, y: 0.36))
                     }
                 }
             }
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: player.settings.lyricsFontSize)
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: player.settings.lyricsTextStyle)
-        .contextMenu {
-            Button("Настройки текста") { onOpenLyricsSettings() }
-            Button("Обновить текст") {
-                Task { await player.loadLyricsForCurrentTrack(forceRefresh: true) }
+    }
+
+    @ViewBuilder
+    private func lyricRow(line: LyricLine, index: Int, activeIdx: Int?, isGenius: Bool, lines: [LyricLine]) -> some View {
+        let isActive = !isGenius && (activeIdx == index)
+        let distance = abs((activeIdx ?? 0) - index)
+        let annId = line.annotationId
+        let hasAnnotation = (annId != nil && player.currentLyrics.annotations[annId!] != nil)
+        let isExpanded = (expandedAnnotationId == annId && hasAnnotation)
+
+        VStack(alignment: .leading, spacing: 6) {
+            if line.hasVerseGap {
+                Spacer().frame(height: 18)
             }
+
+            if isGenius {
+                geniusLineView(line: line, annId: annId, hasAnnotation: hasAnnotation, isExpanded: isExpanded)
+            } else {
+                syncedLineView(line: line, isActive: isActive, distance: distance, hasAnnotation: hasAnnotation, annId: annId, lines: lines)
+            }
+
+            if isExpanded, let annId, let rawAnn = player.currentLyrics.annotations[annId] {
+                annotationView(rawAnn: rawAnn)
+            }
+        }
+        .id(line.id)
+    }
+
+    @ViewBuilder
+    private func geniusLineView(line: LyricLine, annId: String?, hasAnnotation: Bool, isExpanded: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            buildStyledLyricLine(
+                text: line.text,
+                baseFontSize: player.settings.lyricsFontSize.pointSize,
+                isGenius: true,
+                hasAnnotation: hasAnnotation
+            )
+            .lineSpacing(4)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if hasAnnotation {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(response: 0.40, dampingFraction: 0.82)) {
+                        expandedAnnotationId = (expandedAnnotationId == annId) ? nil : annId
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: isExpanded ? "quote.bubble.fill" : "quote.bubble")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(isExpanded ? "Скрыть" : "Смысл")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(isExpanded ? Color(hex: palette.bright) : .white.opacity(0.8))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        Capsule()
+                            .fill(isExpanded ? Color(hex: palette.bright).opacity(0.25) : Color.white.opacity(0.12))
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func syncedLineView(line: LyricLine, isActive: Bool, distance: Int, hasAnnotation: Bool, annId: String?, lines: [LyricLine]) -> some View {
+        Button {
+            if hasAnnotation {
+                withAnimation(.spring(response: 0.40, dampingFraction: 0.82)) {
+                    expandedAnnotationId = (expandedAnnotationId == annId) ? nil : annId
+                }
+            }
+            player.seek(to: line.time)
+        } label: {
+            lyricLineContent(
+                line: line,
+                isActive: isActive,
+                distance: distance,
+                hasAnnotation: hasAnnotation
+            )
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                UIPasteboard.general.string = line.text
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            } label: {
+                Label("Скопировать строчку", systemImage: "doc.on.doc")
+            }
+
+            let artistName = player.currentTrack?.artist ?? ""
+            let trackTitle = player.currentTrack?.title ?? ""
+            let attribution = [trackTitle, artistName].filter { !$0.isEmpty }.joined(separator: " • ")
+            let shareText = attribution.isEmpty ? line.text : "\(line.text)\n\n— \(attribution)"
+            ShareLink(item: shareText) {
+                Label("Поделиться строчкой", systemImage: "square.and.arrow.up")
+            }
+
+            Button {
+                let allText = lines.map { $0.text }.joined(separator: "\n")
+                UIPasteboard.general.string = allText
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            } label: {
+                Label("Скопировать весь текст", systemImage: "doc.on.doc.fill")
+            }
+
+            Divider()
+
+            Button {
+                player.seek(to: line.time)
+            } label: {
+                Label("Перейти к строчке", systemImage: "play.circle")
+            }
+
+            Divider()
+
+            Button {
+                onOpenLyricsSettings()
+            } label: {
+                Label("Настройки текста", systemImage: "gearshape")
+            }
+
+            Button {
+                Task { await player.loadLyricsForCurrentTrack(forceRefresh: true) }
+            } label: {
+                Label("Обновить текст", systemImage: "arrow.clockwise")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func annotationView(rawAnn: String) -> some View {
+        let cleanAnn = LyricsService.cleanAnnotationText(rawAnn)
+        if !cleanAnn.isEmpty {
+            HStack(alignment: .top, spacing: 10) {
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(Color.white.opacity(0.35))
+                    .frame(width: 3)
+
+                Text(cleanAnn)
+                    .font(.system(size: max(13, player.settings.lyricsFontSize.pointSize * 0.72), weight: .regular, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .padding(.vertical, 6)
+            .padding(.leading, 4)
+            .padding(.trailing, 8)
+            .transition(
+                .asymmetric(
+                    insertion: .opacity.combined(with: .offset(y: -8)).combined(with: .scale(scale: 0.96, anchor: .top)),
+                    removal: .opacity.combined(with: .offset(y: -8)).combined(with: .scale(scale: 0.96, anchor: .top))
+                )
+            )
         }
     }
 
