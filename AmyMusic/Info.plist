@@ -20,6 +20,8 @@
 	<string>1</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Для выбора и обрезки аватара профиля</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Для сохранения карточек цитат с текстом треков в фото</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIBackgroundModes</key>

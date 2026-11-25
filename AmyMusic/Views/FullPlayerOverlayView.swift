@@ -99,10 +99,37 @@ public struct FullPlayerOverlayView: View {
     @State private var stageMode: FullPlayerCenterStageMode = .song
     @State private var isLyricsConfigOpen: Bool = false
     @State private var isQueueOpen: Bool = false
+    @State private var isQuoteCardPresented: Bool = false
+    @State private var quoteCardLines: [String] = []
+    @State private var quoteCardCoverImage: UIImage? = nil
     @State private var isScrubbing: Bool = false
     @State private var scrubTime: TimeInterval = 0
     @State private var dragDismissOffset: CGFloat = 0
     @State private var routeTracker = AudioRouteTracker.shared
+
+    private func openQuoteCard(with text: String) {
+        let rawLines = text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !rawLines.isEmpty else { return }
+        quoteCardLines = rawLines
+
+        if let coverUrl = player.currentTrack?.effectiveCoverUrl {
+            if let cached = ImageCacheManager.shared.get(for: coverUrl) {
+                quoteCardCoverImage = cached
+            } else {
+                Task {
+                    let img = await ImageCacheManager.shared.load(url: coverUrl)
+                    await MainActor.run {
+                        quoteCardCoverImage = img
+                    }
+                }
+            }
+        } else {
+            quoteCardCoverImage = nil
+        }
+        isQuoteCardPresented = true
+    }
 
     private var safeTopInset: CGFloat {
         let window = UIApplication.shared.connectedScenes
@@ -204,20 +231,49 @@ public struct FullPlayerOverlayView: View {
 
                         Spacer(minLength: 4)
 
-                        // 3. Right Action Controls (Lyrics Settings when in lyrics mode, symmetrical balance)
+                        // 3. Right Action Controls (Quote Card Maker & Lyrics Settings when in lyrics mode)
                         Group {
                             if stageMode == .lyrics {
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    isLyricsConfigOpen = true
-                                } label: {
-                                    Image(systemName: "textformat.size")
-                                        .font(.system(size: 14, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 42, height: 42)
-                                        .contentShape(Circle())
+                                HStack(spacing: 8) {
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        let textToQuote: String = {
+                                            let lines = player.currentLyrics.lines
+                                            let isGenius = player.settings.preferredLyricsSource == .genius || player.currentLyrics.source.localizedCaseInsensitiveContains("Genius")
+                                            if !lines.isEmpty {
+                                                if isGenius {
+                                                    return lines.prefix(4).map { $0.text }.joined(separator: "\n")
+                                                }
+                                                let offsetMs = player.currentTrackLyricsOffsetMs()
+                                                if let activeIdx = LyricsService.activeLyricIndex(in: lines, currentTime: player.currentTime, offsetMs: offsetMs), activeIdx < lines.count {
+                                                    return lines[activeIdx].text
+                                                }
+                                                return lines.prefix(2).map { $0.text }.joined(separator: "\n")
+                                            }
+                                            return player.currentLyrics.plainText
+                                        }()
+                                        openQuoteCard(with: textToQuote)
+                                    } label: {
+                                        Image(systemName: "photo.badge.plus")
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 42, height: 42)
+                                            .contentShape(Circle())
+                                    }
+                                    .buttonStyle(AppleLiquidGlassButtonStyle(shape: Circle()))
+
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        isLyricsConfigOpen = true
+                                    } label: {
+                                        Image(systemName: "textformat.size")
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 42, height: 42)
+                                            .contentShape(Circle())
+                                    }
+                                    .buttonStyle(AppleLiquidGlassButtonStyle(shape: Circle()))
                                 }
-                                .buttonStyle(AppleLiquidGlassButtonStyle(shape: Circle()))
                             } else {
                                 Color.clear
                                     .frame(width: 42, height: 42)
@@ -272,7 +328,8 @@ public struct FullPlayerOverlayView: View {
                         SyncedLyricsStageView(
                             player: player,
                             palette: palette,
-                            onOpenLyricsSettings: { isLyricsConfigOpen = true }
+                            onOpenLyricsSettings: { isLyricsConfigOpen = true },
+                            onGenerateQuoteCard: { selectedText in openQuoteCard(with: selectedText) }
                         )
                         .frame(maxHeight: .infinity)
                     }
@@ -512,6 +569,15 @@ public struct FullPlayerOverlayView: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
+        .sheet(isPresented: $isQuoteCardPresented) {
+            LyricCardModalView(
+                track: player.currentTrack,
+                initialLines: quoteCardLines,
+                coverImage: quoteCardCoverImage
+            )
+            .presentationDetents([.fraction(0.88), .large])
+            .presentationDragIndicator(.visible)
+        }
     }
 
     private func formatTime(_ secs: TimeInterval) -> String {
@@ -645,6 +711,7 @@ public struct SyncedLyricsStageView: View {
     @Bindable var player: AudioPlayerManager
     var palette: TrackPalette
     var onOpenLyricsSettings: () -> Void
+    var onGenerateQuoteCard: (String) -> Void
 
     @State private var expandedAnnotationId: String? = nil
 
@@ -720,8 +787,31 @@ public struct SyncedLyricsStageView: View {
                         introDotsView
                     }
 
-                    ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
-                        lyricRow(line: line, index: index, activeIdx: activeIdx, isGenius: isGenius, lines: lines)
+                    if isGenius {
+                        // Native multi-line selectable Genius lyrics with inline "Создать карточку" in iOS edit menu:
+                        let fullGeniusText = lines.map { $0.text }.joined(separator: "\n")
+                        GeniusLyricsTextView(
+                            fullText: fullGeniusText,
+                            fontSize: player.settings.lyricsFontSize.pointSize,
+                            accentColor: UIColor(Color(hex: palette.bright)),
+                            onGenerateCard: { selectedText in
+                                onGenerateQuoteCard(selectedText)
+                            }
+                        )
+                        .padding(.top, 4)
+
+                        // Annotations section if present:
+                        if !player.currentLyrics.annotations.isEmpty {
+                            GeniusAnnotationsSectionView(
+                                annotations: player.currentLyrics.annotations,
+                                palette: palette
+                            )
+                            .padding(.top, 16)
+                        }
+                    } else {
+                        ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
+                            lyricRow(line: line, index: index, activeIdx: activeIdx, lines: lines)
+                        }
                     }
 
                     Spacer(minLength: 120)
@@ -732,7 +822,9 @@ public struct SyncedLyricsStageView: View {
             .onChange(of: activeIdx) { _, newIdx in
                 guard !isGenius else { return }
                 if let newIdx, newIdx < lines.count {
-                    withAnimation(.spring(response: 0.72, dampingFraction: 0.88, blendDuration: 0.25)) {
+                    var transaction = Transaction(animation: .easeInOut(duration: 0.28))
+                    transaction.disablesAnimations = false
+                    withTransaction(transaction) {
                         proxy.scrollTo(lines[newIdx].id, anchor: UnitPoint(x: 0.5, y: 0.36))
                     }
                 }
@@ -741,8 +833,8 @@ public struct SyncedLyricsStageView: View {
     }
 
     @ViewBuilder
-    private func lyricRow(line: LyricLine, index: Int, activeIdx: Int?, isGenius: Bool, lines: [LyricLine]) -> some View {
-        let isActive = !isGenius && (activeIdx == index)
+    private func lyricRow(line: LyricLine, index: Int, activeIdx: Int?, lines: [LyricLine]) -> some View {
+        let isActive = (activeIdx == index)
         let distance = abs((activeIdx ?? 0) - index)
         let annId = line.annotationId
         let hasAnnotation = (annId != nil && player.currentLyrics.annotations[annId!] != nil)
@@ -753,11 +845,7 @@ public struct SyncedLyricsStageView: View {
                 Spacer().frame(height: 18)
             }
 
-            if isGenius {
-                geniusLineView(line: line, annId: annId, hasAnnotation: hasAnnotation, isExpanded: isExpanded)
-            } else {
-                syncedLineView(line: line, isActive: isActive, distance: distance, hasAnnotation: hasAnnotation, annId: annId, lines: lines)
-            }
+            syncedLineView(line: line, isActive: isActive, distance: distance, hasAnnotation: hasAnnotation, annId: annId, lines: lines)
 
             if isExpanded, let annId, let rawAnn = player.currentLyrics.annotations[annId] {
                 annotationView(rawAnn: rawAnn)
@@ -767,68 +855,34 @@ public struct SyncedLyricsStageView: View {
     }
 
     @ViewBuilder
-    private func geniusLineView(line: LyricLine, annId: String?, hasAnnotation: Bool, isExpanded: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            buildStyledLyricLine(
-                text: line.text,
-                baseFontSize: player.settings.lyricsFontSize.pointSize,
-                isGenius: true,
-                hasAnnotation: hasAnnotation
-            )
-            .lineSpacing(4)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if hasAnnotation {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    withAnimation(.spring(response: 0.40, dampingFraction: 0.82)) {
-                        expandedAnnotationId = (expandedAnnotationId == annId) ? nil : annId
-                    }
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: isExpanded ? "quote.bubble.fill" : "quote.bubble")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(isExpanded ? "Скрыть" : "Смысл")
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                    }
-                    .foregroundStyle(isExpanded ? Color(hex: palette.bright) : .white.opacity(0.8))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3.5)
-                    .background(
-                        Capsule()
-                            .fill(isExpanded ? Color(hex: palette.bright).opacity(0.25) : Color.white.opacity(0.12))
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    @ViewBuilder
     private func syncedLineView(line: LyricLine, isActive: Bool, distance: Int, hasAnnotation: Bool, annId: String?, lines: [LyricLine]) -> some View {
-        Button {
+        lyricLineContent(
+            line: line,
+            isActive: isActive,
+            distance: distance,
+            hasAnnotation: hasAnnotation
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
             if hasAnnotation {
-                withAnimation(.spring(response: 0.40, dampingFraction: 0.82)) {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
                     expandedAnnotationId = (expandedAnnotationId == annId) ? nil : annId
                 }
             }
             player.seek(to: line.time)
-        } label: {
-            lyricLineContent(
-                line: line,
-                isActive: isActive,
-                distance: distance,
-                hasAnnotation: hasAnnotation
-            )
         }
-        .buttonStyle(.plain)
         .contextMenu {
             Button {
                 UIPasteboard.general.string = line.text
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             } label: {
                 Label("Скопировать строчку", systemImage: "doc.on.doc")
+            }
+
+            Button {
+                onGenerateQuoteCard(line.text)
+            } label: {
+                Label("Создать карточку", systemImage: "photo.badge.plus")
             }
 
             let artistName = player.currentTrack?.artist ?? ""
@@ -956,8 +1010,7 @@ public struct SyncedLyricsStageView: View {
             .blur(radius: blurRadius)
             .scaleEffect(scale, anchor: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .animation(.spring(response: 0.60, dampingFraction: 0.86), value: isActive)
-            .animation(.spring(response: 0.60, dampingFraction: 0.86), value: distance)
+            .animation(.easeInOut(duration: 0.22), value: isActive)
         }
     }
 }
@@ -1226,8 +1279,7 @@ private struct KaraokeLineView: View {
         .opacity(lineOpacity)
         .scaleEffect(lineScale, anchor: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(.spring(response: 0.60, dampingFraction: 0.86), value: isActive)
-        .animation(.spring(response: 0.60, dampingFraction: 0.86), value: distance)
+        .animation(.easeInOut(duration: 0.22), value: isActive)
     }
 }
 
@@ -1701,5 +1753,501 @@ public struct ArtistChipAvatarView: View {
                     .font(.system(size: 9))
                     .foregroundStyle(.white.opacity(0.7))
             )
+    }
+}
+
+// MARK: - Native Multi-Line Selectable Genius Lyrics TextView
+
+public struct GeniusLyricsTextView: UIViewRepresentable {
+    let fullText: String
+    let fontSize: CGFloat
+    let accentColor: UIColor
+    let onGenerateCard: (String) -> Void
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    public func makeUIView(context: Context) -> UITextView {
+        let textView = UITextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isScrollEnabled = false
+        textView.backgroundColor = .clear
+        textView.textContainerInset = .zero
+        textView.textContainer.lineFragmentPadding = 0
+        textView.tintColor = accentColor
+        textView.delegate = context.coordinator
+        textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        textView.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        updateTextViewText(textView)
+        return textView
+    }
+
+    public func updateUIView(_ uiView: UITextView, context: Context) {
+        context.coordinator.parent = self
+        uiView.tintColor = accentColor
+        if context.coordinator.lastText != fullText || context.coordinator.lastFontSize != fontSize {
+            updateTextViewText(uiView)
+            context.coordinator.lastText = fullText
+            context.coordinator.lastFontSize = fontSize
+        }
+    }
+
+    private func updateTextViewText(_ textView: UITextView) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 6.0
+        paragraph.paragraphSpacing = 14.0
+
+        let baseFont = UIFont.systemFont(ofSize: fontSize, weight: .bold)
+        let parenFont = UIFont.italicSystemFont(ofSize: max(12, fontSize - 3.0))
+
+        let attr = NSMutableAttributedString()
+        let lines = fullText.components(separatedBy: .newlines)
+
+        for (i, line) in lines.enumerated() {
+            let tokens = tokenizeLyricLine(line)
+            for token in tokens {
+                let font = token.isParenthesized ? parenFont : baseFont
+                let color = token.isParenthesized ? UIColor.white.withAlphaComponent(0.60) : UIColor.white
+                let piece = NSAttributedString(string: token.text, attributes: [
+                    .font: font,
+                    .foregroundColor: color,
+                    .paragraphStyle: paragraph
+                ])
+                attr.append(piece)
+            }
+            if i < lines.count - 1 {
+                attr.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: paragraph]))
+            }
+        }
+
+        textView.attributedText = attr
+    }
+
+    public final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: GeniusLyricsTextView
+        var lastText: String = ""
+        var lastFontSize: CGFloat = 0
+
+        init(_ parent: GeniusLyricsTextView) {
+            self.parent = parent
+        }
+
+        public func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard let text = (textView.text as NSString?)?.substring(with: range),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return UIMenu(children: suggestedActions)
+            }
+
+            let cardAction = UIAction(
+                title: "Создать карточку",
+                image: UIImage(systemName: "photo.badge.plus")
+            ) { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.parent.onGenerateCard(text)
+                }
+            }
+
+            var items = suggestedActions
+            items.insert(cardAction, at: 0)
+            return UIMenu(children: items)
+        }
+    }
+}
+
+// MARK: - Genius Annotations Breakdown Section
+
+public struct GeniusAnnotationsSectionView: View {
+    let annotations: [String: String]
+    let palette: TrackPalette
+    @State private var expandedIds: Set<String> = []
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Image(systemName: "quote.bubble.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Color(hex: palette.bright))
+                Text("СМЫСЛ И АННОТАЦИИ GENIUS")
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .tracking(1.0)
+            }
+            .padding(.top, 8)
+
+            ForEach(Array(annotations.keys.sorted().enumerated()), id: \.element) { i, key in
+                let raw = annotations[key] ?? ""
+                let clean = LyricsService.cleanAnnotationText(raw)
+                let isExpanded = expandedIds.contains(key)
+
+                if !clean.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                                if isExpanded {
+                                    expandedIds.remove(key)
+                                } else {
+                                    expandedIds.insert(key)
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                Text("Аннотация #\(i + 1)")
+                                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.55))
+                            }
+                            .padding(.vertical, 8)
+                            .padding(.horizontal, 12)
+                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        if isExpanded {
+                            Text(clean)
+                                .font(.system(size: 13, weight: .regular, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.90))
+                                .lineSpacing(4)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 1:1 Genius-Style Lyric Quote Card
+
+public struct LyricCardView: View {
+    var track: Track?
+    var coverImage: UIImage?
+    var lyricLines: [String]
+    var cardSize: CGFloat = 1000 // 1:1 square aspect ratio
+
+    public var body: some View {
+        let artistName = (track?.artist ?? "ARTIST").uppercased()
+        let trackTitle = (track?.title ?? "TITLE").uppercased()
+        let leftFooterText = "\(artistName), “\(trackTitle)”"
+
+        VStack(spacing: 0) {
+            // Main Top Section: Cover Art + Dimmed Overlay + White Lyric Badges
+            ZStack {
+                // 1. Cover Art Background
+                if let coverImage {
+                    Image(uiImage: coverImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: cardSize, height: cardSize * 0.865)
+                        .clipped()
+                } else {
+                    Color(hex: "#18181B")
+                        .frame(width: cardSize, height: cardSize * 0.865)
+                }
+
+                // 2. Dimming overlay for maximum text badge legibility (1:1 with Genius card)
+                Color.black.opacity(0.24)
+                    .frame(width: cardSize, height: cardSize * 0.865)
+
+                // 3. Lyric Badges (Exact Genius layout: individual crisp white boxes per line)
+                VStack(alignment: .leading, spacing: 9) {
+                    Spacer()
+
+                    ForEach(Array(lyricLines.enumerated()), id: \.offset) { _, line in
+                        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            Text(trimmed)
+                                .font(.system(size: lyricFontSize(for: lyricLines), weight: .semibold, design: .default))
+                                .foregroundStyle(Color.black)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                        .fill(Color.white)
+                                )
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, cardSize * 0.055)
+                .padding(.bottom, cardSize * 0.045)
+            }
+            .frame(width: cardSize, height: cardSize * 0.865)
+
+            // Bottom Footer Bar (Solid Black, Left: ARTIST, “TITLE” | Right: AmyMusic)
+            HStack(alignment: .center) {
+                // Left: ARTIST, “TITLE” (uppercase bold tracking)
+                Text(leftFooterText)
+                    .font(.system(size: 20, weight: .bold, design: .default))
+                    .foregroundStyle(Color.white)
+                    .tracking(1.4)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+
+                Spacer(minLength: 16)
+
+                // Right: AmyMusic (Styled like GENIUS in the screenshot)
+                Text("AmyMusic")
+                    .font(.system(size: 24, weight: .heavy, design: .default))
+                    .foregroundStyle(Color.white)
+                    .tracking(3.5)
+            }
+            .padding(.horizontal, cardSize * 0.055)
+            .frame(width: cardSize, height: cardSize * 0.135)
+            .background(Color.black)
+        }
+        .frame(width: cardSize, height: cardSize)
+        .clipped()
+    }
+
+    private func lyricFontSize(for lines: [String]) -> CGFloat {
+        let maxLen = lines.map { $0.count }.max() ?? 0
+        let count = lines.count
+
+        if count > 6 || maxLen > 48 {
+            return 22
+        } else if count > 4 || maxLen > 38 {
+            return 26
+        } else if count > 2 || maxLen > 28 {
+            return 31
+        } else {
+            return 35
+        }
+    }
+}
+
+// MARK: - Lyric Card Modal Sheet (Preview, Save to Photos, Share & Copy)
+
+public struct LyricCardModalView: View {
+    var track: Track?
+    var initialLines: [String]
+    var coverImage: UIImage?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var activeLines: [String] = []
+    @State private var isSavedToPhotos: Bool = false
+    @State private var isCopied: Bool = false
+
+    public init(track: Track?, initialLines: [String], coverImage: UIImage?) {
+        self.track = track
+        self.initialLines = initialLines
+        self.coverImage = coverImage
+        self._activeLines = State(initialValue: initialLines)
+    }
+
+    public var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.amyBackground.ignoresSafeArea()
+
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 20) {
+                        // Card Preview: 1 in 1 Genius Style, square aspect ratio
+                        let previewWidth: CGFloat = 340
+
+                        LyricCardView(
+                            track: track,
+                            coverImage: coverImage,
+                            lyricLines: activeLines,
+                            cardSize: previewWidth
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .shadow(color: Color.black.opacity(0.45), radius: 24, y: 12)
+                        .padding(.top, 10)
+
+                        // Status pill feedback if saved or copied
+                        if isSavedToPhotos {
+                            HStack(spacing: 6) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Color.green)
+                                Text("Сохранено в Фото")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(Color.white.opacity(0.12)))
+                            .transition(.scale.combined(with: .opacity))
+                        } else if isCopied {
+                            HStack(spacing: 6) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Color.green)
+                                Text("Картинка скопирована")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(Color.white.opacity(0.12)))
+                            .transition(.scale.combined(with: .opacity))
+                        }
+
+                        // Selected lines list (allows user to remove lines from the quote)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("СТРОЧКИ НА КАРТОЧКЕ:")
+                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.55))
+                                .tracking(1.0)
+                                .padding(.horizontal, 4)
+
+                            ForEach(Array(activeLines.enumerated()), id: \.offset) { idx, line in
+                                HStack {
+                                    Text(line)
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.90))
+                                        .lineLimit(2)
+
+                                    Spacer()
+
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                            if activeLines.count > 1 {
+                                                activeLines.remove(at: idx)
+                                            }
+                                        }
+                                    } label: {
+                                        Image(systemName: "minus.circle.fill")
+                                            .font(.system(size: 16))
+                                            .foregroundStyle(.white.opacity(0.40))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                        }
+                        .padding(.horizontal, 4)
+
+                        // Action Buttons: Save to Photos, Share, Copy
+                        HStack(spacing: 12) {
+                            // 1. Save to Photos
+                            Button {
+                                saveCardToPhotos()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "square.and.arrow.down.fill")
+                                        .font(.system(size: 14, weight: .bold))
+                                    Text("В Фото")
+                                        .font(.system(size: 14, weight: .bold))
+                                }
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 48)
+                                .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            // 2. Share
+                            Button {
+                                shareCardImage()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "square.and.arrow.up")
+                                        .font(.system(size: 14, weight: .bold))
+                                    Text("Поделиться")
+                                        .font(.system(size: 14, weight: .bold))
+                                }
+                                .foregroundStyle(.black)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 48)
+                                .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            // 3. Copy Image
+                            Button {
+                                copyCardImage()
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 48, height: 48)
+                                    .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.top, 6)
+
+                        Spacer(minLength: 40)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 16)
+                }
+            }
+            .navigationTitle("Карточка цитаты")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 20))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func generateExportImage() -> UIImage? {
+        let card = LyricCardView(
+            track: track,
+            coverImage: coverImage,
+            lyricLines: activeLines,
+            cardSize: 1080
+        )
+        let renderer = ImageRenderer(content: card)
+        renderer.scale = 1.0
+        return renderer.uiImage
+    }
+
+    private func saveCardToPhotos() {
+        guard let img = generateExportImage() else { return }
+        UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        withAnimation {
+            isSavedToPhotos = true
+            isCopied = false
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            withAnimation {
+                isSavedToPhotos = false
+            }
+        }
+    }
+
+    private func copyCardImage() {
+        guard let img = generateExportImage() else { return }
+        UIPasteboard.general.image = img
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        withAnimation {
+            isCopied = true
+            isSavedToPhotos = false
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            withAnimation {
+                isCopied = false
+            }
+        }
+    }
+
+    private func shareCardImage() {
+        guard let img = generateExportImage() else { return }
+        let activityVC = UIActivityViewController(activityItems: [img], applicationActivities: nil)
+        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+           let rootVC = scene.windows.first?.rootViewController {
+            rootVC.present(activityVC, animated: true)
+        }
     }
 }

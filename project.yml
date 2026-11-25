@@ -26,6 +26,7 @@ targets:
         NSSupportsLiveActivities: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSPhotoLibraryUsageDescription: "Для выбора и обрезки аватара профиля"
+        NSPhotoLibraryAddUsageDescription: "Для сохранения карточек цитат с текстом треков в фото"
         CFBundleURLTypes:
           - CFBundleURLName: com.amymusic.ios
             CFBundleURLSchemes:
