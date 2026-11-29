@@ -30,7 +30,19 @@ public actor LyricsService {
         case .lrclib:
             payload = await fetchFromLRCLib(track: track) ?? .empty
         case .genius:
-            payload = await fetchFromGenius(track: track) ?? .empty
+            if let geniusPayload = await fetchFromGenius(track: track) {
+                payload = geniusPayload
+            } else if let lrcPayload = await fetchFromLRCLib(track: track) {
+                payload = LyricsPayload(
+                    source: "LRCLib (Genius fallback)",
+                    status: .plain,
+                    lines: lrcPayload.lines,
+                    plainText: lrcPayload.plainText,
+                    annotations: [:]
+                )
+            } else {
+                payload = .empty
+            }
         case .auto:
             let trackHasCyrillic = track.title.range(of: #"\p{Cyrillic}"#, options: .regularExpression) != nil ||
                                   track.artist.range(of: #"\p{Cyrillic}"#, options: .regularExpression) != nil
@@ -308,11 +320,42 @@ public actor LyricsService {
 
     // MARK: - 2. Genius Lyrics & Annotations
 
-    private let browserHeaders: [String: String] = [
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+    private let geniusApiHeaders: [String: String] = [
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
+        "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Accept": "application/json, text/plain, */*"
+    ]
+
+    private let geniusHtmlHeaders: [String: String] = [
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
         "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
     ]
+
+    private func extractGeniusHits(from root: [String: Any]) -> [[String: Any]] {
+        guard let response = root["response"] as? [String: Any],
+              let sections = response["sections"] as? [[String: Any]] else {
+            return []
+        }
+        var results: [[String: Any]] = []
+        for section in sections {
+            let sectionType = (section["type"] as? String)?.lowercased() ?? ""
+            if sectionType == "song" || sectionType == "top_hit" || sectionType == "lyric" {
+                if let hits = section["hits"] as? [[String: Any]] {
+                    for hit in hits {
+                        if let res = hit["result"] as? [String: Any] {
+                            let type = (res["_type"] as? String)?.lowercased()
+                            let url = (res["url"] as? String) ?? ""
+                            if type == "song" || url.contains("-lyrics") {
+                                results.append(res)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return results
+    }
 
     private func cleanTextForSearch(_ text: String) -> String {
         var res = text
@@ -365,39 +408,35 @@ public actor LyricsService {
         var candidateHits: [[String: Any]] = []
 
         for q in candidateQueries {
-            // Step 1: /api/search/song
-            var searchComp = URLComponents(string: "https://genius.com/api/search/song")
-            searchComp?.queryItems = [
-                URLQueryItem(name: "per_page", value: "10"),
-                URLQueryItem(name: "q", value: q)
-            ]
-            if let searchUrl = searchComp?.url,
-               let root = await requestJSONDictionary(url: searchUrl, headers: browserHeaders),
-               let response = root["response"] as? [String: Any],
-               let sections = response["sections"] as? [[String: Any]] {
-                let songHits = sections.first(where: { ($0["type"] as? String) == "song" })?["hits"] as? [[String: Any]] ?? []
-                let hits = songHits.compactMap { $0["result"] as? [String: Any] }
-                if !hits.isEmpty {
-                    candidateHits = hits
-                    break
+            // Step 1: /api/search/multi (comprehensive across top_hit, song, lyric)
+            if var multiComp = URLComponents(string: "https://genius.com/api/search/multi") {
+                multiComp.queryItems = [
+                    URLQueryItem(name: "per_page", value: "10"),
+                    URLQueryItem(name: "q", value: q)
+                ]
+                if let multiUrl = multiComp.url,
+                   let root = await requestJSONDictionary(url: multiUrl, headers: geniusApiHeaders) {
+                    let hits = extractGeniusHits(from: root)
+                    if !hits.isEmpty {
+                        candidateHits = hits
+                        break
+                    }
                 }
             }
 
-            // Step 2: /api/search/multi fallback
-            var multiComp = URLComponents(string: "https://genius.com/api/search/multi")
-            multiComp?.queryItems = [
-                URLQueryItem(name: "per_page", value: "10"),
-                URLQueryItem(name: "q", value: q)
-            ]
-            if let multiUrl = multiComp?.url,
-               let root = await requestJSONDictionary(url: multiUrl, headers: browserHeaders),
-               let response = root["response"] as? [String: Any],
-               let sections = response["sections"] as? [[String: Any]] {
-                let songHits = sections.first(where: { ($0["type"] as? String) == "song" })?["hits"] as? [[String: Any]] ?? []
-                let hits = songHits.compactMap { $0["result"] as? [String: Any] }
-                if !hits.isEmpty {
-                    candidateHits = hits
-                    break
+            // Step 2: /api/search/song fallback
+            if var searchComp = URLComponents(string: "https://genius.com/api/search/song") {
+                searchComp.queryItems = [
+                    URLQueryItem(name: "per_page", value: "10"),
+                    URLQueryItem(name: "q", value: q)
+                ]
+                if let searchUrl = searchComp.url,
+                   let root = await requestJSONDictionary(url: searchUrl, headers: geniusApiHeaders) {
+                    let hits = extractGeniusHits(from: root)
+                    if !hits.isEmpty {
+                        candidateHits = hits
+                        break
+                    }
                 }
             }
         }
@@ -437,7 +476,7 @@ public actor LyricsService {
 
             var pageReq = URLRequest(url: songUrl)
             pageReq.timeoutInterval = 10
-            for (k, v) in browserHeaders { pageReq.setValue(v, forHTTPHeaderField: k) }
+            for (k, v) in geniusHtmlHeaders { pageReq.setValue(v, forHTTPHeaderField: k) }
 
             guard let (htmlData, resp) = try? await URLSession.shared.data(for: pageReq),
                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
@@ -458,7 +497,7 @@ public actor LyricsService {
 
             if let songId = hit["id"],
                let refUrl = URL(string: "https://genius.com/api/referents?song_id=\(songId)&per_page=50&text_format=plain"),
-               let refRoot = await requestJSONDictionary(url: refUrl, headers: browserHeaders),
+               let refRoot = await requestJSONDictionary(url: refUrl, headers: geniusApiHeaders),
                let refResp = refRoot["response"] as? [String: Any],
                let referents = refResp["referents"] as? [[String: Any]] {
                 for ref in referents {

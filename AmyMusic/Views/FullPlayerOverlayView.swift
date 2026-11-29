@@ -718,14 +718,20 @@ public struct SyncedLyricsStageView: View {
     public var body: some View {
         let lines = player.currentLyrics.lines
         let isGenius = player.settings.preferredLyricsSource == .genius || player.currentLyrics.source.localizedCaseInsensitiveContains("Genius")
+        let effectiveLines: [LyricLine] = {
+            if !lines.isEmpty { return lines }
+            let plain = player.currentLyrics.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !plain.isEmpty else { return [] }
+            return LyricsService.parsePlainLyrics(plain, duration: player.currentTrack?.duration ?? 0)
+        }()
 
         ZStack {
             if player.isLyricsLoading {
                 loadingView
-            } else if lines.isEmpty {
+            } else if effectiveLines.isEmpty {
                 emptyLyricsView
             } else {
-                lyricsScrollView(lines: lines, isGenius: isGenius)
+                lyricsScrollView(lines: effectiveLines, isGenius: isGenius)
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: player.settings.lyricsFontSize)
@@ -789,7 +795,11 @@ public struct SyncedLyricsStageView: View {
 
                     if isGenius {
                         // Native multi-line selectable Genius lyrics with inline "Создать карточку" in iOS edit menu:
-                        let fullGeniusText = lines.map { $0.text }.joined(separator: "\n")
+                        let fullGeniusText: String = {
+                            let plain = player.currentLyrics.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !plain.isEmpty { return plain }
+                            return lines.map { $0.text }.joined(separator: "\n")
+                        }()
                         GeniusLyricsTextView(
                             fullText: fullGeniusText,
                             fontSize: player.settings.lyricsFontSize.pointSize,
@@ -1764,6 +1774,12 @@ public struct GeniusLyricsTextView: UIViewRepresentable {
     let accentColor: UIColor
     let onGenerateCard: (String) -> Void
 
+    public func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        let targetWidth = proposal.width ?? (UIScreen.main.bounds.width - 48)
+        let fitting = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
+        return CGSize(width: targetWidth, height: max(60, ceil(fitting.height)))
+    }
+
     public func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
@@ -1791,6 +1807,7 @@ public struct GeniusLyricsTextView: UIViewRepresentable {
             updateTextViewText(uiView)
             context.coordinator.lastText = fullText
             context.coordinator.lastFontSize = fontSize
+            uiView.invalidateIntrinsicContentSize()
         }
     }
 
