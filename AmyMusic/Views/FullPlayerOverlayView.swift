@@ -714,6 +714,7 @@ public struct SyncedLyricsStageView: View {
     var onGenerateQuoteCard: (String) -> Void
 
     @State private var expandedAnnotationId: String? = nil
+    @State private var expandedGeniusLineId: String? = nil
 
     public var body: some View {
         let lines = player.currentLyrics.lines
@@ -736,6 +737,10 @@ public struct SyncedLyricsStageView: View {
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: player.settings.lyricsFontSize)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: player.settings.lyricsTextStyle)
+        .onChange(of: player.currentTrack?.id) { _, _ in
+            expandedAnnotationId = nil
+            expandedGeniusLineId = nil
+        }
     }
 
     @ViewBuilder
@@ -794,30 +799,7 @@ public struct SyncedLyricsStageView: View {
                     }
 
                     if isGenius {
-                        // Native multi-line selectable Genius lyrics with inline "Создать карточку" in iOS edit menu:
-                        let fullGeniusText: String = {
-                            let plain = player.currentLyrics.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !plain.isEmpty { return plain }
-                            return lines.map { $0.text }.joined(separator: "\n")
-                        }()
-                        GeniusLyricsTextView(
-                            fullText: fullGeniusText,
-                            fontSize: player.settings.lyricsFontSize.pointSize,
-                            accentColor: UIColor(Color(hex: palette.bright)),
-                            onGenerateCard: { selectedText in
-                                onGenerateQuoteCard(selectedText)
-                            }
-                        )
-                        .padding(.top, 4)
-
-                        // Annotations section if present:
-                        if !player.currentLyrics.annotations.isEmpty {
-                            GeniusAnnotationsSectionView(
-                                annotations: player.currentLyrics.annotations,
-                                palette: palette
-                            )
-                            .padding(.top, 16)
-                        }
+                        geniusLyricsContent(lines: lines)
                     } else {
                         ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
                             lyricRow(line: line, index: index, activeIdx: activeIdx, lines: lines)
@@ -839,6 +821,68 @@ public struct SyncedLyricsStageView: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func geniusLyricsContent(lines: [LyricLine]) -> some View {
+        let toggleLine: (LyricLine) -> Void = { tappedLine in
+            withAnimation(.spring(response: 0.40, dampingFraction: 0.82)) {
+                expandedGeniusLineId = (expandedGeniusLineId == tappedLine.id) ? nil : tappedLine.id
+            }
+        }
+
+        if let expandedId = expandedGeniusLineId,
+           let expandedIdx = lines.firstIndex(where: { $0.id == expandedId }),
+           let annId = lines[expandedIdx].annotationId,
+           let rawAnn = player.currentLyrics.annotations[annId] {
+            let headLines = Array(lines[...expandedIdx])
+            let tailLines = (expandedIdx + 1 < lines.count) ? Array(lines[(expandedIdx + 1)...]) : []
+
+            VStack(alignment: .leading, spacing: 10) {
+                GeniusLyricsTextView(
+                    lines: headLines,
+                    annotations: player.currentLyrics.annotations,
+                    fontSize: player.settings.lyricsFontSize.pointSize,
+                    accentColor: UIColor(Color(hex: palette.bright)),
+                    onTapLine: toggleLine,
+                    onGenerateCard: { selectedText in
+                        onGenerateQuoteCard(selectedText)
+                    }
+                )
+                .padding(.top, 4)
+
+                annotationView(rawAnn: rawAnn)
+                    .padding(.vertical, 2)
+
+                if !tailLines.isEmpty {
+                    if tailLines.first?.hasVerseGap == true {
+                        Spacer().frame(height: 8)
+                    }
+                    GeniusLyricsTextView(
+                        lines: tailLines,
+                        annotations: player.currentLyrics.annotations,
+                        fontSize: player.settings.lyricsFontSize.pointSize,
+                        accentColor: UIColor(Color(hex: palette.bright)),
+                        onTapLine: toggleLine,
+                        onGenerateCard: { selectedText in
+                            onGenerateQuoteCard(selectedText)
+                        }
+                    )
+                }
+            }
+        } else {
+            GeniusLyricsTextView(
+                lines: lines,
+                annotations: player.currentLyrics.annotations,
+                fontSize: player.settings.lyricsFontSize.pointSize,
+                accentColor: UIColor(Color(hex: palette.bright)),
+                onTapLine: toggleLine,
+                onGenerateCard: { selectedText in
+                    onGenerateQuoteCard(selectedText)
+                }
+            )
+            .padding(.top, 4)
         }
     }
 
@@ -1766,18 +1810,25 @@ public struct ArtistChipAvatarView: View {
     }
 }
 
-// MARK: - Native Multi-Line Selectable Genius Lyrics TextView
+// MARK: - Native Multi-Line Selectable Genius Lyrics TextView with Inline Annotations
 
 public struct GeniusLyricsTextView: UIViewRepresentable {
-    let fullText: String
+    let lines: [LyricLine]
+    let annotations: [String: String]
     let fontSize: CGFloat
     let accentColor: UIColor
+    let onTapLine: (LyricLine) -> Void
     let onGenerateCard: (String) -> Void
+
+    private var signature: String {
+        lines.map { "\($0.id):\($0.text):\($0.annotationId ?? ""):\($0.hasVerseGap ? 1 : 0)" }
+            .joined(separator: "|") + "#\(fontSize)#\(annotations.count)"
+    }
 
     public func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         let targetWidth = proposal.width ?? (UIScreen.main.bounds.width - 48)
         let fitting = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
-        return CGSize(width: targetWidth, height: max(60, ceil(fitting.height)))
+        return CGSize(width: targetWidth, height: max(40, ceil(fitting.height)))
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -1796,34 +1847,57 @@ public struct GeniusLyricsTextView: UIViewRepresentable {
         textView.delegate = context.coordinator
         textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textView.setContentHuggingPriority(.defaultHigh, for: .vertical)
-        updateTextViewText(textView)
+
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delegate = context.coordinator
+        textView.addGestureRecognizer(tap)
+
+        updateTextViewText(textView, coordinator: context.coordinator)
+        context.coordinator.lastSignature = signature
         return textView
     }
 
     public func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.parent = self
         uiView.tintColor = accentColor
-        if context.coordinator.lastText != fullText || context.coordinator.lastFontSize != fontSize {
-            updateTextViewText(uiView)
-            context.coordinator.lastText = fullText
-            context.coordinator.lastFontSize = fontSize
+        let sig = signature
+        if context.coordinator.lastSignature != sig {
+            updateTextViewText(uiView, coordinator: context.coordinator)
+            context.coordinator.lastSignature = sig
             uiView.invalidateIntrinsicContentSize()
         }
     }
 
-    private func updateTextViewText(_ textView: UITextView) {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 6.0
-        paragraph.paragraphSpacing = 14.0
+    private func roundedFont(size: CGFloat, weight: UIFont.Weight, italic: Bool = false) -> UIFont {
+        let base = UIFont.systemFont(ofSize: size, weight: weight)
+        var descriptor = base.fontDescriptor.withDesign(.rounded) ?? base.fontDescriptor
+        if italic {
+            descriptor = descriptor.withSymbolicTraits([descriptor.symbolicTraits, .traitItalic]) ?? descriptor
+        }
+        return UIFont(descriptor: descriptor, size: size)
+    }
 
-        let baseFont = UIFont.systemFont(ofSize: fontSize, weight: .bold)
-        let parenFont = UIFont.italicSystemFont(ofSize: max(12, fontSize - 3.0))
+    private func updateTextViewText(_ textView: UITextView, coordinator: Coordinator) {
+        let baseFont = roundedFont(size: fontSize, weight: .bold)
+        let parenFont = roundedFont(size: max(11, fontSize - 3.5), weight: .medium, italic: true)
+        let quoteFont = roundedFont(size: max(12, fontSize - 1.5), weight: .bold)
 
         let attr = NSMutableAttributedString()
-        let lines = fullText.components(separatedBy: .newlines)
+        var metas: [Coordinator.LineMeta] = []
 
         for (i, line) in lines.enumerated() {
-            let tokens = tokenizeLyricLine(line)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = 4.0
+            paragraph.paragraphSpacing = 12.0
+            if i > 0 && line.hasVerseGap {
+                paragraph.paragraphSpacingBefore = 18.0
+            }
+
+            let lineStart = attr.length
+            let hasAnnotation = (line.annotationId != nil && annotations[line.annotationId!] != nil)
+            let tokens = tokenizeLyricLine(line.text)
+
             for token in tokens {
                 let font = token.isParenthesized ? parenFont : baseFont
                 let color = token.isParenthesized ? UIColor.white.withAlphaComponent(0.60) : UIColor.white
@@ -1834,26 +1908,88 @@ public struct GeniusLyricsTextView: UIViewRepresentable {
                 ])
                 attr.append(piece)
             }
+
+            if hasAnnotation {
+                let indicator = NSAttributedString(string: " ””", attributes: [
+                    .font: quoteFont,
+                    .foregroundColor: UIColor.white.withAlphaComponent(0.85),
+                    .paragraphStyle: paragraph
+                ])
+                attr.append(indicator)
+            }
+
+            let lineEnd = attr.length
+            metas.append(Coordinator.LineMeta(
+                range: NSRange(location: lineStart, length: max(0, lineEnd - lineStart)),
+                line: line,
+                hasAnnotation: hasAnnotation
+            ))
+
             if i < lines.count - 1 {
-                attr.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: paragraph]))
+                attr.append(NSAttributedString(string: "\n", attributes: [
+                    .font: baseFont,
+                    .paragraphStyle: paragraph
+                ]))
             }
         }
 
+        coordinator.lineMetas = metas
         textView.attributedText = attr
     }
 
-    public final class Coordinator: NSObject, UITextViewDelegate {
+    public final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
+        struct LineMeta {
+            let range: NSRange
+            let line: LyricLine
+            let hasAnnotation: Bool
+        }
+
         var parent: GeniusLyricsTextView
-        var lastText: String = ""
-        var lastFontSize: CGFloat = 0
+        var lastSignature: String = ""
+        var lineMetas: [LineMeta] = []
 
         init(_ parent: GeniusLyricsTextView) {
             self.parent = parent
         }
 
+        public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if let textView = gestureRecognizer.view as? UITextView, textView.selectedRange.length > 0 {
+                return false
+            }
+            return true
+        }
+
+        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended,
+                  let textView = recognizer.view as? UITextView else { return }
+
+            let location = recognizer.location(in: textView)
+            guard let pos = textView.closestPosition(to: location) else { return }
+            let charIndex = textView.offset(from: textView.beginningOfDocument, to: pos)
+            let caretRect = textView.caretRect(for: pos)
+
+            // Ensure tap actually hit the line row (not an empty gap area)
+            guard abs(location.y - caretRect.midY) <= max(24, caretRect.height * 1.15) else { return }
+
+            for meta in lineMetas where meta.hasAnnotation {
+                if charIndex >= meta.range.location && charIndex <= meta.range.upperBound {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    parent.onTapLine(meta.line)
+                    return
+                }
+            }
+        }
+
         public func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard let text = (textView.text as NSString?)?.substring(with: range),
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard let rawText = (textView.text as NSString?)?.substring(with: range) else {
+                return UIMenu(children: suggestedActions)
+            }
+            let cleanedText = rawText
+                .replacingOccurrences(of: " ””", with: "")
+                .replacingOccurrences(of: "””", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            guard !cleanedText.isEmpty else {
                 return UIMenu(children: suggestedActions)
             }
 
@@ -1862,7 +1998,7 @@ public struct GeniusLyricsTextView: UIViewRepresentable {
                 image: UIImage(systemName: "photo.badge.plus")
             ) { [weak self] _ in
                 DispatchQueue.main.async {
-                    self?.parent.onGenerateCard(text)
+                    self?.parent.onGenerateCard(cleanedText)
                 }
             }
 
@@ -1873,73 +2009,6 @@ public struct GeniusLyricsTextView: UIViewRepresentable {
     }
 }
 
-// MARK: - Genius Annotations Breakdown Section
-
-public struct GeniusAnnotationsSectionView: View {
-    let annotations: [String: String]
-    let palette: TrackPalette
-    @State private var expandedIds: Set<String> = []
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                Image(systemName: "quote.bubble.fill")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(Color(hex: palette.bright))
-                Text("СМЫСЛ И АННОТАЦИИ GENIUS")
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.65))
-                    .tracking(1.0)
-            }
-            .padding(.top, 8)
-
-            ForEach(Array(annotations.keys.sorted().enumerated()), id: \.element) { i, key in
-                let raw = annotations[key] ?? ""
-                let clean = LyricsService.cleanAnnotationText(raw)
-                let isExpanded = expandedIds.contains(key)
-
-                if !clean.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
-                                if isExpanded {
-                                    expandedIds.remove(key)
-                                } else {
-                                    expandedIds.insert(key)
-                                }
-                            }
-                        } label: {
-                            HStack {
-                                Text("Аннотация #\(i + 1)")
-                                    .font(.system(size: 13, weight: .bold, design: .rounded))
-                                    .foregroundStyle(.white)
-                                Spacer()
-                                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundStyle(.white.opacity(0.55))
-                            }
-                            .padding(.vertical, 8)
-                            .padding(.horizontal, 12)
-                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-
-                        if isExpanded {
-                            Text(clean)
-                                .font(.system(size: 13, weight: .regular, design: .rounded))
-                                .foregroundStyle(.white.opacity(0.90))
-                                .lineSpacing(4)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 // MARK: - 1:1 Genius-Style Lyric Quote Card
 

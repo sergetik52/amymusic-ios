@@ -518,22 +518,16 @@ public actor LyricsService {
                 }
             }
 
-            // Also include extracted HTML annotations if not already present
-            for (id, rawText) in extracted.annotations {
-                if annotationsMap[id] == nil {
-                    let clean = Self.cleanAnnotationText(rawText)
-                    if !clean.isEmpty {
-                        annotationsMap[id] = clean
-                    }
-                }
-            }
-
             let lines = Self.parsePlainLyrics(extracted.plainText, duration: duration, refFragments: refFragments)
+            let cleanPlainText = lines.enumerated().map { idx, line in
+                (idx > 0 && line.hasVerseGap) ? "\n\(line.text)" : line.text
+            }.joined(separator: "\n")
+
             return LyricsPayload(
                 source: "Genius",
                 status: .plain,
                 lines: lines,
-                plainText: extracted.plainText,
+                plainText: cleanPlainText,
                 annotations: annotationsMap
             )
         }
@@ -725,6 +719,20 @@ public actor LyricsService {
                 continue
             }
 
+            // Strip any remaining [...] tags (e.g. "[Припев] Текст" or inline "[?]") along with brackets
+            if trimmed.contains("[") && trimmed.contains("]") {
+                let hadBracketPrefix = trimmed.hasPrefix("[")
+                trimmed = trimmed.replacingOccurrences(of: #"\[[^\]]*\]"#, with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    if !filtered.isEmpty { pendingVerseGap = true }
+                    continue
+                }
+                if hadBracketPrefix && !filtered.isEmpty {
+                    pendingVerseGap = true
+                }
+            }
+
             let hasGap = pendingVerseGap
             pendingVerseGap = false
             filtered.append((trimmed, hasGap, idx))
@@ -741,14 +749,21 @@ public actor LyricsService {
             let itemNorm = normString(item.text)
             var matchedAnnId = lineAnnotations[idx] ?? lineAnnotations[item.originalIndex]
 
-            if matchedAnnId == nil && !itemNorm.isEmpty {
+            if matchedAnnId == nil && itemNorm.count >= 3 {
                 for rf in refFragments {
-                    let fragNorm = normString(rf.fragment)
-                    if !fragNorm.isEmpty && fragNorm.count >= 3 {
-                        if itemNorm.contains(fragNorm) || fragNorm.contains(itemNorm) {
-                            matchedAnnId = rf.id
-                            break
-                        }
+                    let fullFragNorm = normString(rf.fragment)
+                    if fullFragNorm.count >= 4 && itemNorm.contains(fullFragNorm) {
+                        matchedAnnId = rf.id
+                        break
+                    }
+                    let fragLines = rf.fragment.components(separatedBy: .newlines)
+                        .map { normString($0) }
+                        .filter { $0.count >= 3 }
+                    if fragLines.contains(where: { fl in
+                        fl == itemNorm || (fl.count >= 5 && itemNorm.contains(fl)) || (itemNorm.count >= 6 && fl.contains(itemNorm))
+                    }) {
+                        matchedAnnId = rf.id
+                        break
                     }
                 }
             }
