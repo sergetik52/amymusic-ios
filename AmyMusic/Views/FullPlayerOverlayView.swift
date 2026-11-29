@@ -826,64 +826,20 @@ public struct SyncedLyricsStageView: View {
 
     @ViewBuilder
     private func geniusLyricsContent(lines: [LyricLine]) -> some View {
-        let toggleLine: (LyricLine) -> Void = { tappedLine in
-            withAnimation(.spring(response: 0.40, dampingFraction: 0.82)) {
+        GeniusLyricsTextView(
+            lines: lines,
+            annotations: player.currentLyrics.annotations,
+            fontSize: player.settings.lyricsFontSize.pointSize,
+            accentColor: UIColor(Color(hex: palette.bright)),
+            expandedLineId: expandedGeniusLineId,
+            onTapLine: { tappedLine in
                 expandedGeniusLineId = (expandedGeniusLineId == tappedLine.id) ? nil : tappedLine.id
+            },
+            onGenerateCard: { selectedText in
+                onGenerateQuoteCard(selectedText)
             }
-        }
-
-        if let expandedId = expandedGeniusLineId,
-           let expandedIdx = lines.firstIndex(where: { $0.id == expandedId }),
-           let annId = lines[expandedIdx].annotationId,
-           let rawAnn = player.currentLyrics.annotations[annId] {
-            let headLines = Array(lines[...expandedIdx])
-            let tailLines = (expandedIdx + 1 < lines.count) ? Array(lines[(expandedIdx + 1)...]) : []
-
-            VStack(alignment: .leading, spacing: 10) {
-                GeniusLyricsTextView(
-                    lines: headLines,
-                    annotations: player.currentLyrics.annotations,
-                    fontSize: player.settings.lyricsFontSize.pointSize,
-                    accentColor: UIColor(Color(hex: palette.bright)),
-                    onTapLine: toggleLine,
-                    onGenerateCard: { selectedText in
-                        onGenerateQuoteCard(selectedText)
-                    }
-                )
-                .padding(.top, 4)
-
-                annotationView(rawAnn: rawAnn)
-                    .padding(.vertical, 2)
-
-                if !tailLines.isEmpty {
-                    if tailLines.first?.hasVerseGap == true {
-                        Spacer().frame(height: 8)
-                    }
-                    GeniusLyricsTextView(
-                        lines: tailLines,
-                        annotations: player.currentLyrics.annotations,
-                        fontSize: player.settings.lyricsFontSize.pointSize,
-                        accentColor: UIColor(Color(hex: palette.bright)),
-                        onTapLine: toggleLine,
-                        onGenerateCard: { selectedText in
-                            onGenerateQuoteCard(selectedText)
-                        }
-                    )
-                }
-            }
-        } else {
-            GeniusLyricsTextView(
-                lines: lines,
-                annotations: player.currentLyrics.annotations,
-                fontSize: player.settings.lyricsFontSize.pointSize,
-                accentColor: UIColor(Color(hex: palette.bright)),
-                onTapLine: toggleLine,
-                onGenerateCard: { selectedText in
-                    onGenerateQuoteCard(selectedText)
-                }
-            )
-            .padding(.top, 4)
-        }
+        )
+        .padding(.top, 4)
     }
 
     @ViewBuilder
@@ -901,8 +857,8 @@ public struct SyncedLyricsStageView: View {
 
             syncedLineView(line: line, isActive: isActive, distance: distance, hasAnnotation: hasAnnotation, annId: annId, lines: lines)
 
-            if isExpanded, let annId, let rawAnn = player.currentLyrics.annotations[annId] {
-                annotationView(rawAnn: rawAnn)
+            if hasAnnotation, let annId, let rawAnn = player.currentLyrics.annotations[annId] {
+                annotationView(rawAnn: rawAnn, isExpanded: isExpanded)
             }
         }
         .id(line.id)
@@ -919,7 +875,7 @@ public struct SyncedLyricsStageView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             if hasAnnotation {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
                     expandedAnnotationId = (expandedAnnotationId == annId) ? nil : annId
                 }
             }
@@ -980,31 +936,30 @@ public struct SyncedLyricsStageView: View {
     }
 
     @ViewBuilder
-    private func annotationView(rawAnn: String) -> some View {
+    private func annotationView(rawAnn: String, isExpanded: Bool) -> some View {
         let cleanAnn = LyricsService.cleanAnnotationText(rawAnn)
         if !cleanAnn.isEmpty {
-            HStack(alignment: .top, spacing: 10) {
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(Color.white.opacity(0.35))
-                    .frame(width: 3)
+            VerticalRevealLayout(progress: isExpanded ? 1.0 : 0.0) {
+                HStack(alignment: .top, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(Color.white.opacity(0.35))
+                        .frame(width: 3)
 
-                Text(cleanAnn)
-                    .font(.system(size: max(13, player.settings.lyricsFontSize.pointSize * 0.72), weight: .regular, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .lineSpacing(4)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
+                    Text(cleanAnn)
+                        .font(.system(size: max(13, player.settings.lyricsFontSize.pointSize * 0.72), weight: .regular, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineSpacing(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .padding(.vertical, 6)
+                .padding(.leading, 4)
+                .padding(.trailing, 8)
+                .opacity(isExpanded ? 1.0 : 0.0)
             }
-            .padding(.vertical, 6)
-            .padding(.leading, 4)
-            .padding(.trailing, 8)
-            .transition(
-                .asymmetric(
-                    insertion: .opacity.combined(with: .offset(y: -8)).combined(with: .scale(scale: 0.96, anchor: .top)),
-                    removal: .opacity.combined(with: .offset(y: -8)).combined(with: .scale(scale: 0.96, anchor: .top))
-                )
-            )
+            .clipped()
+            .allowsHitTesting(isExpanded)
         }
     }
 
@@ -1066,6 +1021,34 @@ public struct SyncedLyricsStageView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .animation(.easeInOut(duration: 0.22), value: isActive)
         }
+    }
+}
+
+private struct VerticalRevealLayout: Layout {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let fullSize = child.sizeThatFits(proposal)
+        let clamped = max(0, min(1, progress))
+        return CGSize(width: fullSize.width, height: fullSize.height * clamped)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        let fullSize = child.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        let clamped = max(0, min(1, progress))
+        let yOffset = -8.0 * (1.0 - clamped)
+        child.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY + yOffset),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: fullSize.height)
+        )
     }
 }
 
@@ -1810,13 +1793,14 @@ public struct ArtistChipAvatarView: View {
     }
 }
 
-// MARK: - Native Multi-Line Selectable Genius Lyrics TextView with Inline Annotations
+// MARK: - Native Multi-Line Selectable Genius Lyrics TextView with Inline Flowing Annotations
 
 public struct GeniusLyricsTextView: UIViewRepresentable {
     let lines: [LyricLine]
     let annotations: [String: String]
     let fontSize: CGFloat
     let accentColor: UIColor
+    let expandedLineId: String?
     let onTapLine: (LyricLine) -> Void
     let onGenerateCard: (String) -> Void
 
@@ -1828,7 +1812,8 @@ public struct GeniusLyricsTextView: UIViewRepresentable {
     public func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         let targetWidth = proposal.width ?? (UIScreen.main.bounds.width - 48)
         let fitting = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
-        return CGSize(width: targetWidth, height: max(40, ceil(fitting.height)))
+        let minBottom = context.coordinator.currentAnnotationMaxY
+        return CGSize(width: targetWidth, height: max(40, ceil(max(fitting.height, minBottom))))
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -1836,7 +1821,7 @@ public struct GeniusLyricsTextView: UIViewRepresentable {
     }
 
     public func makeUIView(context: Context) -> UITextView {
-        let textView = UITextView()
+        let textView = UITextView(usingTextLayoutManager: false)
         textView.isEditable = false
         textView.isSelectable = true
         textView.isScrollEnabled = false
@@ -1848,6 +1833,8 @@ public struct GeniusLyricsTextView: UIViewRepresentable {
         textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textView.setContentHuggingPriority(.defaultHigh, for: .vertical)
 
+        context.coordinator.setupAnnotationViews(inside: textView)
+
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         tap.cancelsTouchesInView = false
         tap.delegate = context.coordinator
@@ -1855,21 +1842,39 @@ public struct GeniusLyricsTextView: UIViewRepresentable {
 
         updateTextViewText(textView, coordinator: context.coordinator)
         context.coordinator.lastSignature = signature
+        context.coordinator.targetLineId = expandedLineId
+        if let expandedLineId {
+            DispatchQueue.main.async {
+                context.coordinator.transitionAnnotation(to: expandedLineId, in: textView, fontSize: fontSize, annotations: annotations, animated: false)
+            }
+        }
         return textView
     }
 
     public func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.parent = self
         uiView.tintColor = accentColor
+        context.coordinator.annTextView?.tintColor = accentColor
+
         let sig = signature
         if context.coordinator.lastSignature != sig {
+            context.coordinator.resetAnnotationImmediately(in: uiView)
             updateTextViewText(uiView, coordinator: context.coordinator)
             context.coordinator.lastSignature = sig
+            context.coordinator.targetLineId = expandedLineId
+            if let expandedLineId {
+                context.coordinator.transitionAnnotation(to: expandedLineId, in: uiView, fontSize: fontSize, annotations: annotations, animated: false)
+            }
             uiView.invalidateIntrinsicContentSize()
+            return
+        }
+
+        if context.coordinator.targetLineId != expandedLineId {
+            context.coordinator.transitionAnnotation(to: expandedLineId, in: uiView, fontSize: fontSize, annotations: annotations, animated: true)
         }
     }
 
-    private func roundedFont(size: CGFloat, weight: UIFont.Weight, italic: Bool = false) -> UIFont {
+    fileprivate static func roundedFont(size: CGFloat, weight: UIFont.Weight, italic: Bool = false) -> UIFont {
         let base = UIFont.systemFont(ofSize: size, weight: weight)
         var descriptor = base.fontDescriptor.withDesign(.rounded) ?? base.fontDescriptor
         if italic {
@@ -1879,9 +1884,9 @@ public struct GeniusLyricsTextView: UIViewRepresentable {
     }
 
     private func updateTextViewText(_ textView: UITextView, coordinator: Coordinator) {
-        let baseFont = roundedFont(size: fontSize, weight: .bold)
-        let parenFont = roundedFont(size: max(11, fontSize - 3.5), weight: .medium, italic: true)
-        let quoteFont = roundedFont(size: max(12, fontSize - 1.5), weight: .bold)
+        let baseFont = Self.roundedFont(size: fontSize, weight: .bold)
+        let parenFont = Self.roundedFont(size: max(11, fontSize - 3.5), weight: .medium, italic: true)
+        let quoteFont = Self.roundedFont(size: max(12, fontSize - 1.5), weight: .bold)
 
         let attr = NSMutableAttributedString()
         var metas: [Coordinator.LineMeta] = []
@@ -1948,11 +1953,256 @@ public struct GeniusLyricsTextView: UIViewRepresentable {
         var lastSignature: String = ""
         var lineMetas: [LineMeta] = []
 
+        weak var hostTextView: UITextView?
+        var annContainer: UIView?
+        var annContent: UIView?
+        var barView: UIView?
+        var annTextView: UITextView?
+
+        var currentLineId: String? = nil
+        var targetLineId: String? = nil
+        var currentProgress: CGFloat = 0
+        var startProgress: CGFloat = 0
+        var targetProgress: CGFloat = 0
+        var animStartTime: CFTimeInterval = 0
+        var animDuration: CFTimeInterval = 0.42
+        var exclusionY: CGFloat = 0
+        var measuredAnnHeight: CGFloat = 0
+        nonisolated(unsafe) var displayLink: CADisplayLink? = nil
+
+        var currentAnnotationMaxY: CGFloat {
+            guard currentLineId != nil, currentProgress > 0.001 else { return 0 }
+            let fullGap = measuredAnnHeight + 12.0
+            return exclusionY + 4.0 + fullGap * currentProgress
+        }
+
         init(_ parent: GeniusLyricsTextView) {
             self.parent = parent
         }
 
+        deinit {
+            displayLink?.invalidate()
+            displayLink = nil
+        }
+
+        func setupAnnotationViews(inside textView: UITextView) {
+            self.hostTextView = textView
+
+            let container = UIView()
+            container.clipsToBounds = true
+            container.backgroundColor = .clear
+            container.isHidden = true
+
+            let content = UIView()
+            content.backgroundColor = .clear
+
+            let bar = UIView()
+            bar.backgroundColor = UIColor.white.withAlphaComponent(0.35)
+            bar.layer.cornerRadius = 1.5
+            bar.layer.cornerCurve = .continuous
+
+            let tv = UITextView(usingTextLayoutManager: false)
+            tv.isEditable = false
+            tv.isSelectable = true
+            tv.isScrollEnabled = false
+            tv.backgroundColor = .clear
+            tv.textContainerInset = .zero
+            tv.textContainer.lineFragmentPadding = 0
+            tv.tintColor = textView.tintColor
+
+            content.addSubview(bar)
+            content.addSubview(tv)
+            container.addSubview(content)
+            textView.addSubview(container)
+
+            self.annContainer = container
+            self.annContent = content
+            self.barView = bar
+            self.annTextView = tv
+        }
+
+        func resetAnnotationImmediately(in textView: UITextView) {
+            displayLink?.invalidate()
+            displayLink = nil
+            currentLineId = nil
+            targetLineId = nil
+            currentProgress = 0
+            startProgress = 0
+            targetProgress = 0
+            textView.textContainer.exclusionPaths = []
+            annContainer?.isHidden = true
+        }
+
+        func transitionAnnotation(
+            to newLineId: String?,
+            in textView: UITextView,
+            fontSize: CGFloat,
+            annotations: [String: String],
+            animated: Bool
+        ) {
+            self.hostTextView = textView
+            self.targetLineId = newLineId
+
+            guard let newLineId else {
+                // Closing animation
+                guard currentLineId != nil else { return }
+                if !animated {
+                    resetAnnotationImmediately(in: textView)
+                    textView.invalidateIntrinsicContentSize()
+                    return
+                }
+                startProgress = currentProgress
+                targetProgress = 0
+                animDuration = 0.32
+                animStartTime = CACurrentMediaTime()
+                startDisplayLink()
+                return
+            }
+
+            guard let meta = lineMetas.first(where: { $0.line.id == newLineId }),
+                  let annId = meta.line.annotationId,
+                  let rawAnn = annotations[annId] else {
+                resetAnnotationImmediately(in: textView)
+                textView.invalidateIntrinsicContentSize()
+                return
+            }
+
+            let cleanAnn = LyricsService.cleanAnnotationText(rawAnn)
+            guard !cleanAnn.isEmpty else {
+                resetAnnotationImmediately(in: textView)
+                textView.invalidateIntrinsicContentSize()
+                return
+            }
+
+            // Measure baseline line Y without active exclusions
+            textView.textContainer.exclusionPaths = []
+            textView.layoutManager.ensureLayout(for: textView.textContainer)
+
+            let lastChar = max(meta.range.location, min(textView.textStorage.length - 1, meta.range.upperBound - 1))
+            let lastGlyph = textView.layoutManager.glyphIndexForCharacter(at: max(0, lastChar))
+            let usedRect = textView.layoutManager.lineFragmentUsedRect(forGlyphAt: lastGlyph, effectiveRange: nil)
+            self.exclusionY = ceil(usedRect.maxY) + 4.0
+
+            let totalWidth = textView.bounds.width > 10 ? textView.bounds.width : (UIScreen.main.bounds.width - 48)
+            let annWidth = max(100, totalWidth - 25)
+
+            if let annTextView {
+                let pStyle = NSMutableParagraphStyle()
+                pStyle.lineSpacing = 4.0
+                let annFont = GeniusLyricsTextView.roundedFont(size: max(13, fontSize * 0.72), weight: .regular)
+                annTextView.attributedText = NSAttributedString(
+                    string: cleanAnn,
+                    attributes: [
+                        .font: annFont,
+                        .foregroundColor: UIColor.white.withAlphaComponent(0.85),
+                        .paragraphStyle: pStyle
+                    ]
+                )
+                let measured = annTextView.sizeThatFits(CGSize(width: annWidth, height: .greatestFiniteMagnitude))
+                let textH = ceil(measured.height)
+                self.measuredAnnHeight = textH + 12.0
+                barView?.frame = CGRect(x: 4, y: 6, width: 3, height: max(12, textH))
+                annTextView.frame = CGRect(x: 17, y: 6, width: annWidth, height: textH)
+            }
+
+            self.currentLineId = newLineId
+            annContainer?.isHidden = false
+
+            if !animated {
+                displayLink?.invalidate()
+                displayLink = nil
+                startProgress = 1
+                targetProgress = 1
+                currentProgress = 1
+                applyAnimationFrame(in: textView)
+                return
+            }
+
+            startProgress = 0
+            currentProgress = 0
+            targetProgress = 1
+            animDuration = 0.42
+            animStartTime = CACurrentMediaTime()
+            applyAnimationFrame(in: textView)
+            startDisplayLink()
+        }
+
+        private func startDisplayLink() {
+            displayLink?.invalidate()
+            let link = CADisplayLink(target: self, selector: #selector(stepDisplayLink(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+
+        @objc private func stepDisplayLink(_ link: CADisplayLink) {
+            guard let textView = hostTextView else {
+                link.invalidate()
+                displayLink = nil
+                return
+            }
+
+            let elapsed = CACurrentMediaTime() - animStartTime
+            let rawT = min(1.0, max(0.0, elapsed / max(0.01, animDuration)))
+
+            let eased: CGFloat
+            if targetProgress > startProgress {
+                // Smooth liquid deceleration out from under the lyric line
+                eased = 1.0 - pow(1.0 - rawT, 3.2)
+            } else {
+                // Smooth ease-in-out tucking back into the line
+                eased = rawT < 0.5 ? 4.0 * rawT * rawT * rawT : 1.0 - pow(-2.0 * rawT + 2.0, 3.0) / 2.0
+            }
+
+            currentProgress = startProgress + (targetProgress - startProgress) * eased
+            applyAnimationFrame(in: textView)
+
+            if rawT >= 1.0 {
+                link.invalidate()
+                displayLink = nil
+                if targetProgress <= 0.001 {
+                    currentLineId = nil
+                    currentProgress = 0
+                    textView.textContainer.exclusionPaths = []
+                    annContainer?.isHidden = true
+                    textView.layoutManager.ensureLayout(for: textView.textContainer)
+                    textView.invalidateIntrinsicContentSize()
+                    textView.superview?.setNeedsLayout()
+                }
+            }
+        }
+
+        private func applyAnimationFrame(in textView: UITextView) {
+            let fullGap = measuredAnnHeight + 12.0
+            let currentGap = fullGap * currentProgress
+            let width = textView.bounds.width > 10 ? textView.bounds.width : (UIScreen.main.bounds.width - 48)
+
+            if currentGap > 0.5 {
+                let exclRect = CGRect(x: 0, y: exclusionY, width: 10000, height: currentGap)
+                textView.textContainer.exclusionPaths = [UIBezierPath(rect: exclRect)]
+
+                let visibleH = max(0, min(measuredAnnHeight, currentGap - 4.0))
+                annContainer?.isHidden = false
+                annContainer?.frame = CGRect(x: 0, y: exclusionY + 4.0, width: width, height: visibleH)
+                annContent?.frame = CGRect(x: 0, y: -10.0 * (1.0 - currentProgress), width: width, height: measuredAnnHeight)
+                annContent?.alpha = min(1.0, max(0.0, (currentProgress - 0.05) / 0.55))
+            } else {
+                textView.textContainer.exclusionPaths = []
+                annContainer?.isHidden = true
+            }
+
+            textView.layoutManager.ensureLayout(for: textView.textContainer)
+            textView.invalidateIntrinsicContentSize()
+            textView.superview?.setNeedsLayout()
+        }
+
         public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if let annContainer, !annContainer.isHidden {
+                let pt = gestureRecognizer.location(in: annContainer)
+                if annContainer.bounds.contains(pt) {
+                    return false
+                }
+            }
             if let textView = gestureRecognizer.view as? UITextView, textView.selectedRange.length > 0 {
                 return false
             }
